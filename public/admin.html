@@ -151,6 +151,9 @@
   .log-action.import { color: #0ea5e9; }
   .log-names { color: #475569; word-break: break-all; }
   .log-meta { color: #64748b; font-size: 12px; }
+  .log-geo { color: #0f766e; font-size: 12px; word-break: break-all; }
+  .log-geo.pending { color: #94a3b8; }
+  .log-ua { color: #94a3b8; font-size: 12px; }
   .modal-mask {
     position: fixed; inset: 0; background: rgba(15, 23, 42, 0.5);
     display: flex; align-items: center; justify-content: center; z-index: 999;
@@ -793,6 +796,62 @@ async function loadAuditLog() {
 }
 $('refreshLogBtn').addEventListener('click', loadAuditLog)
 
+// 归属地展示文本：国家 省 市 · 运营商（代理/机房会额外标注）
+function formatGeo(g) {
+  if (!g) return ''
+  const place = [g.country, g.region, g.city].filter(Boolean).join(' ')
+  let text = place
+  if (g.isp) text += (text ? ' · ' : '') + g.isp
+  if (g.proxy || g.hosting) text += '（代理/机房）'
+  return text
+}
+
+// 从 UA 粗略解析浏览器与系统
+function parseUA(ua) {
+  if (!ua) return ''
+  const os = /Windows NT/i.test(ua) ? 'Windows'
+    : /Android/i.test(ua) ? 'Android'
+    : /iPhone|iPad|iPod/i.test(ua) ? 'iOS'
+    : /Mac OS X/i.test(ua) ? 'macOS'
+    : /Linux/i.test(ua) ? 'Linux' : ''
+  const browser = /Edg\//i.test(ua) ? 'Edge'
+    : /OPR\//i.test(ua) ? 'Opera'
+    : /MicroMessenger/i.test(ua) ? '微信'
+    : /Chrome\//i.test(ua) ? 'Chrome'
+    : /Firefox\//i.test(ua) ? 'Firefox'
+    : /Safari\//i.test(ua) ? 'Safari' : ''
+  const m = ua.match(/(?:Edg|OPR|Chrome|Firefox|Version)\/(\d+)/i)
+  const ver = m ? m[1] : ''
+  return [browser && browser + (ver ? ' ' + ver : ''), os].filter(Boolean).join(' · ')
+}
+
+// 分批补齐归属地（服务端会缓存到 KV，第二次打开就很快）
+async function fillGeo(ips, box) {
+  const list = [...new Set(ips)].filter(Boolean)
+  const CHUNK = 20
+  for (let i = 0; i < list.length; i += CHUNK) {
+    const chunk = list.slice(i, i + CHUNK)
+    let map = {}
+    try {
+      const r = await api('/admin-api/geo?ips=' + encodeURIComponent(chunk.join(',')))
+      if (r.ok) map = r.data.geo || {}
+    } catch {}
+    box.querySelectorAll('.log-geo').forEach((el) => {
+      if (el.dataset.done === '1' || !(el.dataset.ip in map)) return
+      const text = formatGeo(map[el.dataset.ip])
+      el.textContent = text ? ' · ' + text : ' · 归属地未知'
+      el.classList.remove('pending')
+      el.dataset.done = '1'
+    })
+  }
+  box.querySelectorAll('.log-geo').forEach((el) => {
+    if (el.dataset.done === '1') return
+    el.textContent = ' · 归属地未知'
+    el.classList.remove('pending')
+    el.dataset.done = '1'
+  })
+}
+
 async function loadLoginLog() {
   const box = $('loginLogBox')
   box.innerHTML = '<div class="empty">加载中…</div>'
@@ -802,11 +861,20 @@ async function loadLoginLog() {
     return
   }
   const logs = r.data.logs || []
-  $('loginLogCountLine').textContent = `共 ${logs.length} 条登录记录（最多保留 500 条）`
+  const now = Date.now()
+  const userCount = new Set(logs.map((l) => l.u).filter(Boolean)).size
+  const ipCount = new Set(logs.map((l) => l.ip).filter(Boolean)).size
+  const dayCount = logs.filter((l) => now - l.t < 24 * 3600 * 1000).length
+  $('loginLogCountLine').textContent = logs.length
+    ? `共 ${logs.length} 条 · ${userCount} 个用户 · ${ipCount} 个 IP · 近 24 小时 ${dayCount} 次（最多保留 500 条）`
+    : ''
+
   if (!logs.length) {
     box.innerHTML = '<div class="empty">暂无登录记录</div>'
     return
   }
+
+  const ipSet = new Set()
   const ul = document.createElement('ul')
   ul.className = 'log-list'
   logs.forEach((entry) => {
@@ -829,11 +897,25 @@ async function loadLoginLog() {
       ip.className = 'log-meta'
       ip.textContent = ' · IP: ' + entry.ip
       li.appendChild(ip)
+      const geo = document.createElement('span')
+      geo.className = 'log-geo pending'
+      geo.dataset.ip = entry.ip
+      geo.textContent = ' · 归属地查询中…'
+      li.appendChild(geo)
+      ipSet.add(entry.ip)
+    }
+    const uaText = parseUA(entry.ua)
+    if (uaText) {
+      const ua = document.createElement('span')
+      ua.className = 'log-ua'
+      ua.textContent = ' · ' + uaText
+      li.appendChild(ua)
     }
     ul.appendChild(li)
   })
   box.innerHTML = ''
   box.appendChild(ul)
+  if (ipSet.size) fillGeo([...ipSet], box)
 }
 $('refreshLoginLogBtn').addEventListener('click', loadLoginLog)
 

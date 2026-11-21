@@ -10,6 +10,7 @@
 //   GET    /admin-api/users/export                     导出白名单（JSON）
 //   GET    /admin-api/audit-log                        查看操作审计日志
 //   GET    /admin-api/login-log                        查看用户登录日志
+//   GET    /admin-api/geo?ips=1.1.1.1,2.2.2.2          查询 IP 归属地（KV 缓存 30 天）
 //   GET    /admin-api/overview-users                   获取「考试概览」二级白名单
 //   POST   /admin-api/overview-users   { name }        添加
 //   DELETE /admin-api/overview-users   { name }        删除
@@ -31,6 +32,8 @@ import {
 const AUDIT_LOG_KEY = 'whitelist_audit_log'
 const AUDIT_LOG_MAX = 200
 const LOGIN_LOG_KEY = 'user_login_log'
+const GEO_CACHE_PREFIX = 'geo:'
+const GEO_CACHE_TTL = 30 * 24 * 60 * 60 // 归属地缓存 30 天
 const LOGIN_FAIL_KEY_PREFIX = 'admin_fail:'
 const MAX_FAIL_ATTEMPTS = 5
 const LOCK_DURATION_MS = 15 * 60 * 1000 // 15 分钟
@@ -59,6 +62,90 @@ function getClientIp(request) {
     request.headers.get('x-real-ip') ||
     'unknown'
   )
+}
+
+/** 内网 / 保留地址不需要查归属地 */
+function isPrivateIp(ip) {
+  if (!ip || ip === 'unknown') return true
+  if (/^(10\.|127\.|0\.|192\.168\.|169\.254\.)/.test(ip)) return true
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return true
+  if (ip === '::1' || /^f[cd]/i.test(ip)) return true
+  return false
+}
+
+/** 粗略校验 IP 字符串，避免把任意内容拼进外部查询地址 */
+function isIpLike(ip) {
+  return /^[0-9a-fA-F:.]{3,45}$/.test(ip)
+}
+
+/** 带超时的 fetch */
+async function fetchWithTimeout(url, ms = 4000) {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), ms)
+  try {
+    return await fetch(url, { signal: ctrl.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 主查询源：ip-api.com（免费接口仅支持 http，返回中文地名） */
+async function queryIpApi(ip) {
+  try {
+    const r = await fetchWithTimeout(
+      `http://ip-api.com/json/${encodeURIComponent(ip)}` +
+        '?lang=zh-CN&fields=status,country,regionName,city,isp,as,proxy,hosting'
+    )
+    if (!r.ok) return null
+    const d = await r.json()
+    if (!d || d.status !== 'success') return null
+    return {
+      country: d.country || '',
+      region: d.regionName || '',
+      city: d.city || '',
+      isp: d.isp || d.as || '',
+      proxy: !!d.proxy,
+      hosting: !!d.hosting
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 备用查询源：api.ip.sb（https，国内访问较稳） */
+async function queryIpSb(ip) {
+  try {
+    const r = await fetchWithTimeout(`https://api.ip.sb/geoip/${encodeURIComponent(ip)}`)
+    if (!r.ok) return null
+    const d = await r.json()
+    if (!d || (!d.country && !d.city)) return null
+    return {
+      country: d.country || '',
+      region: d.region || '',
+      city: d.city || '',
+      isp: d.isp || d.organization || d.asn || '',
+      proxy: !!d.proxy,
+      hosting: false
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 查询单个 IP 归属地：优先读 KV 缓存，未命中再请求外部接口 */
+async function lookupGeo(env, ip) {
+  const key = GEO_CACHE_PREFIX + ip
+  try {
+    const cached = await env.AUTH_KV.get(key)
+    if (cached) return JSON.parse(cached)
+  } catch {}
+  const geo = (await queryIpApi(ip)) || (await queryIpSb(ip))
+  if (geo) {
+    try {
+      await env.AUTH_KV.put(key, JSON.stringify(geo), { expirationTtl: GEO_CACHE_TTL })
+    } catch {}
+  }
+  return geo
 }
 
 /** 读取登录失败计数 */
@@ -335,6 +422,28 @@ export async function onRequest(context) {
     } catch {
       return json({ ok: true, logs: [] })
     }
+  }
+
+  // ---------- IP 归属地查询（带 KV 缓存，管理员专用） ----------
+  if (path === '/geo' && request.method === 'GET') {
+    const raw = url.searchParams.get('ips') || url.searchParams.get('ip') || ''
+    const ips = [...new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))]
+      .filter(isIpLike)
+      .slice(0, 40)
+    if (!ips.length) return json({ ok: true, geo: {} })
+
+    const geo = {}
+    // 外部接口有频率限制，分批并发查询
+    const CONCURRENCY = 6
+    for (let i = 0; i < ips.length; i += CONCURRENCY) {
+      const chunk = ips.slice(i, i + CONCURRENCY)
+      await Promise.all(
+        chunk.map(async (ip) => {
+          geo[ip] = isPrivateIp(ip) ? null : await lookupGeo(env, ip)
+        })
+      )
+    }
+    return json({ ok: true, geo })
   }
 
   return json({ ok: false, message: '未知的后台接口' }, 404)
