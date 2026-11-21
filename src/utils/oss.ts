@@ -43,6 +43,16 @@ function md5Upper(str: string): string {
   return CryptoJS.MD5(str).toString().toUpperCase()
 }
 
+/**
+ * 生成 OSS 路径用的日期（yyyyMMdd，东八区）
+ * 注意：不能用 toISOString()，那是 UTC 日期。东八区 0:00-8:00 时 UTC 还停在前一天，
+ * 会拼出「昨天」的目录，与学校服务器按东八区签发、只允许写当天目录的 STS 策略不匹配，
+ * 导致 OSS 返回 403（表现为上传失败）。
+ */
+export function getOssDateStr(now: Date = new Date()): string {
+  return new Date(now.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, '')
+}
+
 /** 生成 UUID 风格 nonce（复刻 generateNonce） */
 export function generateNonce(): string {
   return (String(1e7) + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) =>
@@ -128,7 +138,7 @@ export async function uploadFile(
 ): Promise<string> {
   const nonce = nonceInput.trim() || generateNonce()
   const remoteFileName = fileNameInput.trim() || (file as File).name
-  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+  const dateStr = getOssDateStr()
   const result = await generateStsToken(userId, fc, nonce)
   // 不传 endpoint，让 ali-oss 根据 region 自动拼默认 endpoint
   // （传 endpoint 会重复 bucket 名：ezy-sxz.ezy-sxz.oss-...）

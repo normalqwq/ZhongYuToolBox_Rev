@@ -11,7 +11,7 @@
  * - 模板文件路径加前导 / 改为根相对，避免在子路由下被解析成 /note/example/...
  */
 import { aesEncrypt } from '@/utils/crypto'
-import { uploadFile } from '@/utils/oss'
+import { uploadFile, getOssDateStr } from '@/utils/oss'
 import { convertPdfToImages, type PdfPageImage } from '@/utils/pdf'
 
 const TEMPLATE_BASE = '/example/'
@@ -208,7 +208,7 @@ export async function uploadPdfAsNote(opts: UploadPdfOptions): Promise<PdfPageIm
 
   const userId = getUserIdFromToken()
   const customFileId = generateCustomFileId()
-  const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+  const todayStr = getOssDateStr()
   const timestamp = new Date()
     .toLocaleString('zh-CN', {
       year: 'numeric',
