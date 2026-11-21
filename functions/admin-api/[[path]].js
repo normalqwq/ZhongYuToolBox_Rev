@@ -32,7 +32,8 @@ import {
 const AUDIT_LOG_KEY = 'whitelist_audit_log'
 const AUDIT_LOG_MAX = 200
 const LOGIN_LOG_KEY = 'user_login_log'
-const GEO_CACHE_PREFIX = 'geo:'
+// 前缀带版本号：更换数据源后旧缓存自动失效
+const GEO_CACHE_PREFIX = 'geo2:'
 const GEO_CACHE_TTL = 30 * 24 * 60 * 60 // 归属地缓存 30 天
 const LOGIN_FAIL_KEY_PREFIX = 'admin_fail:'
 const MAX_FAIL_ATTEMPTS = 5
@@ -112,19 +113,40 @@ async function queryIpApi(ip) {
   }
 }
 
-/** 备用查询源：api.ip.sb（https，国内访问较稳） */
-async function queryIpSb(ip) {
+/**
+ * 首选查询源：PConline IP 库（国内精度最高，能给出省份 + 城市 + 运营商）
+ * 返回 GBK 编码，需要手动解码；IPv6 / 境外 IP 可能只返回国家。
+ */
+async function queryPconline(ip) {
   try {
-    const r = await fetchWithTimeout(`https://api.ip.sb/geoip/${encodeURIComponent(ip)}`)
+    const r = await fetchWithTimeout(
+      `https://whois.pconline.com.cn/ipJson.jsp?ip=${encodeURIComponent(ip)}&json=true`
+    )
     if (!r.ok) return null
-    const d = await r.json()
-    if (!d || (!d.country && !d.city)) return null
+    const buf = await r.arrayBuffer()
+    let text
+    try {
+      text = new TextDecoder('gbk').decode(buf)
+    } catch {
+      text = new TextDecoder('utf-8').decode(buf)
+    }
+    if (!text || text.includes('\uFFFD')) return null
+    const m = text.match(/\{[\s\S]*\}/)
+    if (!m) return null
+    const d = JSON.parse(m[0])
+    if (!d || d.err) return null
+    const addr = String(d.addr || '').trim()
+    const parts = addr.split(/\s+/)
+    // 境外 IP 通常 pro/city 为空，addr 只有国家名
+    if (!d.pro && !d.city) {
+      return addr ? { country: addr, region: '', city: '', isp: '', proxy: false, hosting: false } : null
+    }
     return {
-      country: d.country || '',
-      region: d.region || '',
+      country: '中国',
+      region: d.pro || '',
       city: d.city || '',
-      isp: d.isp || d.organization || d.asn || '',
-      proxy: !!d.proxy,
+      isp: parts.length > 1 ? parts[parts.length - 1] : '',
+      proxy: false,
       hosting: false
     }
   } catch {
@@ -132,14 +154,35 @@ async function queryIpSb(ip) {
   }
 }
 
-/** 查询单个 IP 归属地：优先读 KV 缓存，未命中再请求外部接口 */
+/** 第二查询源：ipwho.is（UTF-8，国内外都能查） */
+async function queryIpWho(ip) {
+  try {
+    const r = await fetchWithTimeout(`https://ipwho.is/${encodeURIComponent(ip)}?lang=zh-CN`)
+    if (!r.ok) return null
+    const d = await r.json()
+    if (!d || d.success === false) return null
+    return {
+      country: d.country || '',
+      region: d.region || '',
+      city: d.city || '',
+      isp: (d.connection && (d.connection.org || d.connection.isp)) || '',
+      proxy: false,
+      hosting: false
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 查询单个 IP 归属地：优先读 KV 缓存，未命中再依次尝试各数据源 */
 async function lookupGeo(env, ip) {
   const key = GEO_CACHE_PREFIX + ip
   try {
     const cached = await env.AUTH_KV.get(key)
     if (cached) return JSON.parse(cached)
   } catch {}
-  const geo = (await queryIpApi(ip)) || (await queryIpSb(ip))
+  const geo =
+    (await queryPconline(ip)) || (await queryIpWho(ip)) || (await queryIpApi(ip))
   if (geo) {
     try {
       await env.AUTH_KV.put(key, JSON.stringify(geo), { expirationTtl: GEO_CACHE_TTL })
