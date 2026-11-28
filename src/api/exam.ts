@@ -106,49 +106,83 @@ export interface ParsedQuestion {
   knowledge: string
 }
 
-export async function parseExamQuestions(
-  exam: any,
-  getHtml: (qstId: number) => Promise<string>
-): Promise<ParsedQuestion[]> {
-  const questions: ParsedQuestion[] = []
-  let idx = 1
-  // getExamTask 已 unwrapResult，传入的是 resp.result（含 groups）；兼容仍带 .result 的写法
-  const groups = exam?.groups || exam?.result?.groups || []
-  for (const group of groups) {
-    for (const q of group.questions || []) {
-      const content = await getHtml(q.id)
-      const parser = new DOMParser()
-      const doc = parser.parseFromString(content, 'text/html')
-      doc.querySelectorAll('.toolBar').forEach((el) => el.remove())
+/** 带并发上限的 map，结果顺序与输入一致 */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length)
+  let cursor = 0
+  const workerCount = Math.max(1, Math.min(limit, items.length))
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const i = cursor++
+      if (i >= items.length) return
+      results[i] = await fn(items[i], i)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 
-      const stem = doc.querySelector('.stem')?.innerHTML || ''
+/** 解析单题 HTML，提取题干/答案/解析/知识点 */
+function parseOneQuestion(content: string, number: number): ParsedQuestion {
+  const parser = new DOMParser()
+  const doc = parser.parseFromString(content, 'text/html')
+  doc.querySelectorAll('.toolBar').forEach((el) => el.remove())
 
-      let answer = ''
-      const answerEl = doc.querySelector('.answers')
-      if (answerEl) {
-        answerEl.querySelectorAll('h3').forEach((h) => h.remove())
-        answer = answerEl.innerHTML.trim()
-      }
+  const stem = doc.querySelector('.stem')?.innerHTML || ''
 
-      let explanation = ''
-      let knowledge = ''
-      const analysisEls = doc.querySelectorAll('.analysis')
-      if (analysisEls.length > 0) {
-        const first = analysisEls[0]
-        first.querySelectorAll('h3').forEach((h) => h.remove())
-        explanation = first.innerHTML.trim()
-        if (analysisEls[1]) {
-          const second = analysisEls[1]
-          second.querySelectorAll('h3').forEach((h) => h.remove())
-          knowledge = second.innerHTML.trim()
-        }
-      }
+  let answer = ''
+  const answerEl = doc.querySelector('.answers')
+  if (answerEl) {
+    answerEl.querySelectorAll('h3').forEach((h) => h.remove())
+    answer = answerEl.innerHTML.trim()
+  }
 
-      questions.push({ number: idx, stem, answer, explanation, knowledge })
-      idx++
+  let explanation = ''
+  let knowledge = ''
+  const analysisEls = doc.querySelectorAll('.analysis')
+  if (analysisEls.length > 0) {
+    const first = analysisEls[0]
+    first.querySelectorAll('h3').forEach((h) => h.remove())
+    explanation = first.innerHTML.trim()
+    if (analysisEls[1]) {
+      const second = analysisEls[1]
+      second.querySelectorAll('h3').forEach((h) => h.remove())
+      knowledge = second.innerHTML.trim()
     }
   }
-  return questions
+
+  return { number, stem, answer, explanation, knowledge }
+}
+
+/**
+ * 拉取并解析整套题目。
+ * - 并发拉取单题 HTML（默认 6 路），避免几十道题串行等待十几秒
+ * - 支持 onProgress 回调，每解析完一题就通知调用方，实现边加载边渲染
+ */
+export async function parseExamQuestions(
+  exam: any,
+  getHtml: (qstId: number) => Promise<string>,
+  onProgress?: (q: ParsedQuestion) => void
+): Promise<ParsedQuestion[]> {
+  // getExamTask 已 unwrapResult，传入的是 resp.result（含 groups）；兼容仍带 .result 的写法
+  const groups = exam?.groups || exam?.result?.groups || []
+  const flat: { q: any; number: number }[] = []
+  let idx = 1
+  for (const group of groups) {
+    for (const q of group.questions || []) {
+      flat.push({ q, number: idx++ })
+    }
+  }
+  return mapWithConcurrency(flat, 6, async ({ q, number }) => {
+    const content = await getHtml(q.id)
+    const parsed = parseOneQuestion(content, number)
+    onProgress?.(parsed)
+    return parsed
+  })
 }
 
 export { PAGE_SIZE }

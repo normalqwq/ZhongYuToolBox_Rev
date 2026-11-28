@@ -5,6 +5,7 @@
       <span class="appbar-title">{{ name || '试题详情' }}</span>
       <!-- 桌面端：按钮平铺 -->
       <div class="appbar-actions desktop-only">
+        <el-button size="small" :icon="List" @click="toggleSummary">答案速览</el-button>
         <el-button size="small" :icon="DataLine" @click="goOverview">概览</el-button>
         <el-button size="small" :icon="TrendCharts" @click="goAnalysis">题目分析</el-button>
         <el-button size="small" type="success" :icon="Download" :loading="exporting" @click="exportAnswers">
@@ -22,6 +23,9 @@
     <Teleport to="body">
       <div v-if="mobileMenuVisible" class="actions-mask" @click="mobileMenuVisible = false" />
       <div v-if="mobileMenuVisible" class="actions-sheet">
+        <div class="actions-item" @click="sheetCommand('summary')">
+          <el-icon><List /></el-icon><span>答案速览</span>
+        </div>
         <div class="actions-item" @click="sheetCommand('overview')">
           <el-icon><DataLine /></el-icon><span>概览</span>
         </div>
@@ -42,7 +46,34 @@
       <div class="detail-body">
         <el-empty v-if="!loading && questions.length === 0" description="没有题目" />
         <el-card
+          v-if="summaryOpen && questions.length"
+          class="summary-card"
+          shadow="never"
+        >
+          <template #header>
+            <div class="summary-head">
+              <span>答案速览 · {{ loadedCount }}/{{ totalQuestions }} 题</span>
+              <el-button text size="small" @click="summaryOpen = false">收起</el-button>
+            </div>
+          </template>
+          <div class="summary-grid">
+            <el-tooltip
+              v-for="q in questions"
+              :key="q.number"
+              :content="tooltipText(q)"
+              placement="top"
+              :show-after="300"
+            >
+              <button type="button" class="ans-chip" :class="{ 'no-ans': !q.answer }" @click="scrollToQst(q.number)">
+                <span class="chip-no">{{ q.number }}</span>
+                <span class="chip-ans">{{ shortAnswer(q.answer) }}</span>
+              </button>
+            </el-tooltip>
+          </div>
+        </el-card>
+        <el-card
           v-for="q in questions"
+          :id="'qst-' + q.number"
           :key="q.number"
           class="qst-card"
           shadow="never"
@@ -64,7 +95,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, DataLine, TrendCharts, Download, Share, MoreFilled } from '@element-plus/icons-vue'
+import { ArrowLeft, DataLine, TrendCharts, Download, Share, MoreFilled, List } from '@element-plus/icons-vue'
 import { useIsMobile } from '@/composables/useIsMobile'
 import {
   getExamTask,
@@ -83,15 +114,25 @@ const name = ref(String(route.query.name || ''))
 const loading = ref(false)
 const questions = ref<ParsedQuestion[]>([])
 const examId = ref<number | null>(null)
+const totalQuestions = ref(0)
+const summaryOpen = ref(true)
+const loadedCount = computed(() => questions.value.length)
 
 async function load() {
   loading.value = true
   questions.value = []
+  totalQuestions.value = 0
   try {
     const exam = await getExamTask(taskId.value)
     examId.value = Number(exam?.examId ?? exam?.examTaskId ?? taskId)
     if (!name.value && exam?.examName) name.value = exam.examName
-    questions.value = await parseExamQuestions(exam, getQstAnswerView)
+    const groups = exam?.groups || exam?.result?.groups || []
+    totalQuestions.value = groups.reduce((s: number, g: any) => s + (g.questions?.length || 0), 0)
+    // 边加载边渲染：每解析完一题立即插入并按题号排序，避免全部加载完才显示
+    questions.value = await parseExamQuestions(exam, getQstAnswerView, (q) => {
+      questions.value.push(q)
+      questions.value.sort((a, b) => a.number - b.number)
+    })
   } catch (err: any) {
     ElMessage.error('加载题目失败：' + (err.message || err))
   } finally {
@@ -141,10 +182,44 @@ function shareExam() {
   router.push(`/share?type=evaluation&id=${examId.value}`)
 }
 
+/** 从答案 HTML 中提取纯文本，截断后用于速览标签 */
+function shortAnswer(html: string): string {
+  if (!html) return '—'
+  const tmp = document.createElement('div')
+  tmp.innerHTML = html
+  const text = (tmp.textContent || '').replace(/\s+/g, ' ').trim()
+  if (!text) return '—'
+  return text.length > 14 ? text.slice(0, 14) + '…' : text
+}
+
+/** 悬停提示的完整答案文本 */
+function tooltipText(q: ParsedQuestion): string {
+  const tmp = document.createElement('div')
+  tmp.innerHTML = q.answer || ''
+  const text = (tmp.textContent || '').replace(/\s+/g, ' ').trim()
+  return text ? `第 ${q.number} 题：${text}` : `第 ${q.number} 题：暂无答案（主观题）`
+}
+
+/** 点击速览标签，平滑滚动到对应题目卡片 */
+function scrollToQst(n: number) {
+  const el = document.getElementById('qst-' + n)
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+/** 展开/收起答案速览面板，展开时回到顶部 */
+function toggleSummary() {
+  summaryOpen.value = !summaryOpen.value
+  if (summaryOpen.value) {
+    const wrap = document.querySelector('.detail-scroll .el-scrollbar__wrap') as HTMLElement | null
+    if (wrap) wrap.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+}
+
 const mobileMenuVisible = ref(false)
 function sheetCommand(cmd: string) {
   mobileMenuVisible.value = false
-  if (cmd === 'overview') goOverview()
+  if (cmd === 'summary') toggleSummary()
+  else if (cmd === 'overview') goOverview()
   else if (cmd === 'analysis') goAnalysis()
   else if (cmd === 'export') exportAnswers()
   else if (cmd === 'share') shareExam()
@@ -289,6 +364,53 @@ watch(
 .qst-block :deep(img) {
   max-width: 100%;
   height: auto;
+}
+/* 答案速览面板 */
+.summary-card {
+  border-radius: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+.summary-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ans-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 999px;
+  background: var(--el-fill-color-blank);
+  cursor: pointer;
+  font-size: 13px;
+  transition: all 0.15s;
+  font-family: inherit;
+}
+.ans-chip:hover {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+  transform: translateY(-1px);
+}
+.ans-chip.no-ans {
+  opacity: 0.55;
+}
+.chip-no {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.chip-ans {
+  font-weight: 600;
+  color: var(--el-color-primary);
 }
 
 @media (max-width: 767px) {
