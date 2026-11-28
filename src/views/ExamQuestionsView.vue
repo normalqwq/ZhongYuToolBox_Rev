@@ -203,7 +203,20 @@ function tooltipText(q: ParsedQuestion): string {
 /** 点击速览标签，平滑滚动到对应题目卡片 */
 function scrollToQst(n: number) {
   const el = document.getElementById('qst-' + n)
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (!el) return
+  const wrap = document.querySelector('.detail-scroll .el-scrollbar__wrap') as HTMLElement | null
+  if (!wrap) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    return
+  }
+  // 吸顶的速览面板会遮住滚动区顶部，必须把目标位置上移一个面板高度，
+  // 否则目标题会被面板盖住，视觉上就像跳到了下一题。
+  const summary = document.querySelector('.summary-card') as HTMLElement | null
+  const offset = (summary ? summary.offsetHeight : 0) + 8
+  const wrapRect = wrap.getBoundingClientRect()
+  const elRect = el.getBoundingClientRect()
+  const top = wrap.scrollTop + (elRect.top - wrapRect.top) - offset
+  wrap.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
 }
 
 /** 展开/收起答案速览面板，展开时回到顶部 */
