@@ -79,6 +79,30 @@
       <SideMenu :collapse="false" @select="drawer = false" />
     </el-drawer>
 
+    <!-- 更新通知（登录后首次进入自动弹出，读一次即记录） -->
+    <el-dialog
+      v-model="updateVisible"
+      title="更新通知"
+      width="520px"
+      :close-on-click-modal="false"
+      @close="markUpdateSeen"
+    >
+      <div class="update-body">
+        <p class="update-date">2026-12-26</p>
+        <ul class="update-list">
+          <li>
+            <b>新增「系统信息」页</b>：待办事项、功能许可、系统消息与学校公告、我的话题、学校设置一览，都收在一个页面里（左侧菜单 → 系统信息）。
+          </li>
+          <li>
+            <b>云笔记 PDF 上传换新机制</b>：和 App 端一致的分页上传方式，大文件更稳、页码更准。
+          </li>
+        </ul>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="markUpdateSeen">知道了</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 返回顶部 -->
     <transition name="fade">
       <el-button
@@ -93,7 +117,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -177,6 +201,26 @@ onUnmounted(() => {
 function onOpenDrawer() {
   drawer.value = true
 }
+
+/* ===== 更新通知：登录后自动弹一次，同一版本只弹一次 ===== */
+const UPDATE_VERSION = '2026-12-26'
+const UPDATE_SEEN_KEY = 'toolbox_update_seen'
+const updateVisible = ref(false)
+
+function checkUpdate() {
+  if (!auth.isLoggedIn) return
+  if (route.path === '/login') return
+  if (localStorage.getItem(UPDATE_SEEN_KEY) === UPDATE_VERSION) return
+  updateVisible.value = true
+}
+
+function markUpdateSeen() {
+  localStorage.setItem(UPDATE_SEEN_KEY, UPDATE_VERSION)
+  updateVisible.value = false
+}
+
+onMounted(checkUpdate)
+watch(() => route.fullPath, checkUpdate)
 </script>
 
 <style scoped>
@@ -304,6 +348,22 @@ function onOpenDrawer() {
   bottom: 32px;
   z-index: 2000;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+/* ===== 更新通知 ===== */
+.update-date {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #909399;
+}
+.update-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 14px;
+  line-height: 1.75;
+  color: #303133;
+}
+.update-list li + li {
+  margin-top: 10px;
 }
 .fade-enter-active,
 .fade-leave-active {
