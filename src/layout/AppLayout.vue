@@ -79,17 +79,20 @@
       <SideMenu :collapse="false" @select="drawer = false" />
     </el-drawer>
 
-    <!-- 更新通知（登录后首次进入自动弹出，读一次即记录） -->
+    <!-- 更新通知（登录后首次进入自动弹出；勾选「不再提示」后同一版本不再弹） -->
     <el-dialog
       v-model="updateVisible"
       title="更新通知"
       width="520px"
       :close-on-click-modal="false"
-      @close="markUpdateSeen"
+      @close="onUpdateClose"
     >
       <div class="update-body">
         <p class="update-date">2026-12-26</p>
         <ul class="update-list">
+          <li>
+            <b>新增欢迎首页</b>：登录后进入首页，头像问候 + 常用入口卡片，点一下直达（左侧菜单第一项也是它）。
+          </li>
           <li>
             <b>新增「系统信息」页</b>：待办事项、功能许可、系统消息与学校公告、我的话题、学校设置一览，都收在一个页面里（左侧菜单 → 系统信息）。
           </li>
@@ -99,7 +102,10 @@
         </ul>
       </div>
       <template #footer>
-        <el-button type="primary" @click="markUpdateSeen">知道了</el-button>
+        <div class="update-footer">
+          <el-checkbox v-model="dontShowAgain">不再提示</el-checkbox>
+          <el-button type="primary" @click="onUpdateClose">知道了</el-button>
+        </div>
       </template>
     </el-dialog>
 
@@ -202,20 +208,28 @@ function onOpenDrawer() {
   drawer.value = true
 }
 
-/* ===== 更新通知：登录后自动弹一次，同一版本只弹一次 ===== */
+/* ===== 更新通知：登录后自动弹一次，勾选「不再提示」后永久不再弹 ===== */
 const UPDATE_VERSION = '2026-12-26'
 const UPDATE_SEEN_KEY = 'toolbox_update_seen'
+const UPDATE_SESSION_KEY = 'toolbox_update_shown'
 const updateVisible = ref(false)
+const dontShowAgain = ref(false)
 
 function checkUpdate() {
   if (!auth.isLoggedIn) return
   if (route.path === '/login') return
+  // 已勾选「不再提示」：同一版本永久跳过
   if (localStorage.getItem(UPDATE_SEEN_KEY) === UPDATE_VERSION) return
+  // 本次会话已弹过：不重复打扰，下次打开网站再弹
+  if (sessionStorage.getItem(UPDATE_SESSION_KEY) === UPDATE_VERSION) return
+  sessionStorage.setItem(UPDATE_SESSION_KEY, UPDATE_VERSION)
   updateVisible.value = true
 }
 
-function markUpdateSeen() {
-  localStorage.setItem(UPDATE_SEEN_KEY, UPDATE_VERSION)
+function onUpdateClose() {
+  if (dontShowAgain.value) {
+    localStorage.setItem(UPDATE_SEEN_KEY, UPDATE_VERSION)
+  }
   updateVisible.value = false
 }
 
@@ -364,6 +378,11 @@ watch(() => route.fullPath, checkUpdate)
 }
 .update-list li + li {
   margin-top: 10px;
+}
+.update-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 .fade-enter-active,
 .fade-leave-active {

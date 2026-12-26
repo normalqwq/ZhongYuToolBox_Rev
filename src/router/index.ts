@@ -4,7 +4,7 @@ import { useAuthStore } from '@/stores/auth'
 const Placeholder = () => import('@/views/PlaceholderView.vue')
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', redirect: '/login' },
+  { path: '/', name: 'home', component: () => import('@/views/WelcomeView.vue'), meta: { title: '首页', keepAlive: true } },
   {
     path: '/login',
     name: 'login',

@@ -85,7 +85,7 @@ async function onLogin() {
       ElMessage.warning('你的账号为非学生账号，功能受限(没适配)，仅可查看随身答和下载应用')
     }
     ElMessage.success(`你好，${info.realName || auth.userName}`)
-    router.push('/note')
+    router.push('/')
   } catch (e: any) {
     ElMessage.error(e.message || '登录失败')
   } finally {
