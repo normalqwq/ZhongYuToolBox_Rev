@@ -83,7 +83,9 @@
     <el-dialog
       v-model="updateVisible"
       title="更新通知"
-      width="min(92vw, 520px)"
+      class="update-dialog"
+      width="92vw"
+      append-to-body
       :close-on-click-modal="false"
       @close="onUpdateClose"
     >
@@ -364,6 +366,13 @@ watch(() => route.fullPath, checkUpdate)
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 }
 /* ===== 更新通知 ===== */
+/* 宽度：桌面上限 520，窄屏跟随屏幕并留边，避免出现横向滑动 */
+:deep(.update-dialog) {
+  max-width: 520px;
+  margin-left: auto;
+  margin-right: auto;
+  --el-dialog-padding-primary: 16px;
+}
 .update-date {
   margin: 0 0 8px;
   font-size: 12px;
@@ -375,6 +384,8 @@ watch(() => route.fullPath, checkUpdate)
   font-size: 14px;
   line-height: 1.75;
   color: #303133;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .update-list li + li {
   margin-top: 10px;
@@ -383,6 +394,8 @@ watch(() => route.fullPath, checkUpdate)
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .fade-enter-active,
 .fade-leave-active {
