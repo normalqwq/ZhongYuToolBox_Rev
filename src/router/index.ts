@@ -68,6 +68,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/linspirer/LinspirerView.vue'),
     meta: { title: '领创' }
   },
+  { path: '/system', name: 'system', component: () => import('@/views/SystemInfoView.vue'), meta: { title: '系统信息', keepAlive: true } },
   { path: '/advance', name: 'advance', component: () => import('@/views/AdvanceView.vue'), meta: { title: '高级选项' } },
   { path: '/dev', name: 'dev', component: () => import('@/views/DevelopView.vue'), meta: { title: '开发工具' } },
   { path: '/share', name: 'share', component: () => import('@/views/ShareView.vue'), meta: { title: '分享' } },

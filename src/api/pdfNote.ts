@@ -1,126 +1,53 @@
 /**
- * PDF 上传云笔记（1:1 复刻 pdf-upload.js 的 uploadPdfAsNote 主流程）
+ * PDF 上传云笔记（App 原生格式 note_v2）
  *
- * 流程：加载模板 bin -> PDF 转图 -> 上传模板到 OSS -> 逐页上传图片并构建
- * resourceList（每页 9 条固定结构）-> Resources/AddOrUpdate -> Notes/AddOrUpdate
- *
- * 改造说明：
- * - 原 apiBase() 读 localStorage.apiBaseUrl || 'https://zyapi.loshop.com.cn'，两路径均
- *   无法走反代（前者可能是 http 绝对地址触发 mixed-content；后者被 index.html 劫持后
- *   缺 /api 前缀），统一改为同源 /api/CloudNotes/... 前缀，与 note.ts 保持一致
- * - 模板文件路径加前导 / 改为根相对，避免在子路由下被解析成 /note/example/...
+ * 逻辑取自桌面版 2026-09-25 新版实现：
+ * - PDF 在浏览器本地用 pdfjs 渲染成图片（不再依赖 pdf2img 远端服务）
+ * - 每页基于 example/app-template 的 ObjectBox 模板（data.mdb / lock.mdb / snapshot.bin）
+ *   做等长字节替换，生成官方 App 可识别的画板数据
+ * - 每页上传 5 个文件：data.mdb、lock.mdb、snapshot.bin、{imgUuid}.jpg、screenshot.png
+ * - 每页写入 5 条资源记录，最后保存笔记
  */
 import { aesEncrypt } from '@/utils/crypto'
 import { uploadFile, getOssDateStr } from '@/utils/oss'
-import { convertPdfToImages, type PdfPageImage } from '@/utils/pdf'
+import { blobToMd5, type PdfPageImage } from '@/utils/pdf'
 
-const TEMPLATE_BASE = '/example/'
-const TEMPLATE_UUID = 'a888b5fb-e65d-4611-a3af-1f80a0fb6ced'
+/** 模板目录（public 下，根相对路径） */
+const TEMPLATE_BASE = '/example/app-template/'
+const TEMPLATE_FILES = ['data.mdb', 'snapshot.bin', 'lock.mdb'] as const
 
-/** 图片资源固定文件名（复刻 pdf-upload.js） */
-const IMG_FILENAME =
-  'B466246B6F67160E63431159941CD9A9screenCaptureb59d24b6-00fa-4f53-bc4f-1df255a5101a.webp'
+/** 模板中的占位 UUID / 哈希 / 路径，替换时必须等长 */
+const TPL_PAGE_UUID = '663fa741-761a-4cdf-87e9-af9dbd3d65f4'
+const TPL_IMG_UUID = '3c7e11a7-abf7-48b9-be95-92004685ca67'
+const TPL_FILE_UUID = '7a9f2e3f-6cc3-49f0-8a75-8018e978c39e'
+const TPL_SNAP_UUID = 'e9f509fe-9f71-45ea-b708-1cd22329bd2d'
+const TPL_RES_UUID = 'f65f0cf8-e883-426d-87b8-9fb3428865dd'
+const TPL_SHA256 = 'fbb9a1cb7b079c93a10893da1d35eb82fc9f17c008493dd0800e919dc0ce0079'
+const TPL_NOTE_PATH = '2295/note/a90a7564ba884cc2928db8e072ff4368/1790279207798'
+const TPL_NOTE_ID_LEN = 32
 
-const TEMPLATE_FILES = [
-  'page_router.bin',
-  `${TEMPLATE_UUID}/059848e4-1971-47fb-9e47-517266cdef05_matrix.bin`,
-  `${TEMPLATE_UUID}/a2b4fb47-3623-45be-9fe9-57fc62e66651_file.bin`,
-  `${TEMPLATE_UUID}/e339e39b-64d9-4de0-bfaa-dace2a3f8e7d_command.bin`,
-  `${TEMPLATE_UUID}/header.bin`,
-  `${TEMPLATE_UUID}/router.bin`,
-  `${TEMPLATE_UUID}/screenshot.png`,
-  `${TEMPLATE_UUID}/snapshot.bin`
-]
+/** 模板内页面尺寸字段：srcWidth=1039、srcHeight=1920（int32 小端） */
+const TPL_PAGE_W = 1039
+const TPL_PAGE_H = 1920
+const MIN_PAGE_H = 200
+const MAX_PAGE_H = 8000
 
-/** 每页固定的 8 条模板资源（相对路径 + 固定 md5 + resourceType） */
-const TEMPLATE_RESOURCES: Array<{ rel: string; md5: string; resourceType: number }> = [
-  { rel: 'page_router.bin', md5: 'C6FFAEB070ADBEC6B886BE63587CB0F8', resourceType: 1 },
-  {
-    rel: `${TEMPLATE_UUID}/059848e4-1971-47fb-9e47-517266cdef05_matrix.bin`,
-    md5: '5D03C5A75809ED20D24C18388BB8AB63',
-    resourceType: 1
-  },
-  {
-    rel: `${TEMPLATE_UUID}/a2b4fb47-3623-45be-9fe9-57fc62e66651_file.bin`,
-    md5: '5924B6262213683E6A4A2AFD3E4A270B',
-    resourceType: 1
-  },
-  {
-    rel: `${TEMPLATE_UUID}/e339e39b-64d9-4de0-bfaa-dace2a3f8e7d_command.bin`,
-    md5: 'FEC4C90827E797E54126BB996BF0AF05',
-    resourceType: 1
-  },
-  { rel: `${TEMPLATE_UUID}/header.bin`, md5: 'A929A287A521818CA4E56A9E643866AE', resourceType: 1 },
-  { rel: `${TEMPLATE_UUID}/router.bin`, md5: '053971527BD9F3D4E3F9B2A1A4D2023F', resourceType: 1 },
-  {
-    rel: `${TEMPLATE_UUID}/screenshot.png`,
-    md5: '538BC7AC54289E9EAA758C50A006AE59',
-    resourceType: 2
-  },
-  { rel: `${TEMPLATE_UUID}/snapshot.bin`, md5: '9A26C2CA8A7C8731602497EA578C994F', resourceType: 1 }
-]
+/** PDF 渲染参数 */
+const TARGET_HEIGHT = 1039 * 2
+const MIN_EDGE = 900
+const MAX_AREA = 16 * 1024 * 1024
 
-/** 图片资源的固定 md5（复刻 core.py） */
-const IMG_MD5 = '4126E637D965204140D4982A1B847283'
-
-let templateFilesCache: Record<string, Blob> | null = null
-
-/** 生成自定义 fileId（复刻 generateCustomFileId，须含 g-z 字符） */
-export function generateCustomFileId(prefix = 'h', length = 32): string {
-  const allChars = '0123456789abcdefghijklmnopqrstuvwxyz'
-  for (;;) {
-    let body = ''
-    for (let i = 0; i < length; i++) {
-      body += allChars.charAt(Math.floor(Math.random() * allChars.length))
-    }
-    if (/[g-z]/.test(body)) return prefix + body
-  }
-}
-
-/** 生成页 hash（复刻 generatePageHash） */
-function generatePageHash(): string {
-  return String(Date.now() + Math.floor(Math.random() * 1000))
-}
-
-/** 加载模板 bin 文件（复刻 loadTemplateFiles） */
-async function loadTemplateFiles(): Promise<Record<string, Blob>> {
-  if (templateFilesCache) return { ...templateFilesCache }
-  const cache: Record<string, Blob> = {}
-  for (const f of TEMPLATE_FILES) {
-    const resp = await fetch(TEMPLATE_BASE + f)
-    if (!resp.ok) throw new Error('加载模板文件失败: ' + f)
-    cache[f] = await resp.blob()
-  }
-  templateFilesCache = cache
-  return { ...cache }
-}
-
-/** 从 token 解析用户 ID（复刻 pdf-upload.js 的 getUserId） */
-function getUserIdFromToken(): string {
-  const token = localStorage.getItem('token') || ''
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]))
-    return payload.sub || payload.nameid || payload.userId || ''
-  } catch {
-    return ''
-  }
-}
-
-/** token 是否有效（复刻 isTokenValid，预留 5 分钟） */
-export function isTokenValid(): boolean {
-  const token = localStorage.getItem('token')
-  if (!token) return false
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]))
-    return !!payload.exp && payload.exp > Date.now() / 1000 + 300
-  } catch {
-    return false
-  }
+interface PageArtifact {
+  pageNum: number
+  blob: Blob
+  width: number
+  height: number
 }
 
 interface ResourceEntry {
   id: string
   fileId: string
+  userId: number
   pageName: string
   pageIndex: number
   md5: string
@@ -132,47 +59,248 @@ interface ResourceEntry {
   wasDeleted: boolean
 }
 
-/** 保存资源列表（复刻 saveResourceList） */
+let templateCache: Record<string, ArrayBuffer> | null = null
+
+/** 加载 App 模板文件（缓存） */
+async function loadTemplates(): Promise<Record<string, ArrayBuffer>> {
+  if (templateCache) return templateCache
+  const cache: Record<string, ArrayBuffer> = {}
+  for (const name of TEMPLATE_FILES) {
+    const resp = await fetch(TEMPLATE_BASE + name)
+    if (!resp.ok) throw new Error('加载 App 模板文件失败: ' + name)
+    cache[name] = await resp.arrayBuffer()
+  }
+  templateCache = cache
+  return cache
+}
+
+/** 等长字节替换（长度不一致直接报错，避免破坏 ObjectBox 结构） */
+function replaceEqual(src: ArrayBufferLike, from: string, to: string): Uint8Array<ArrayBuffer> {
+  const enc = new TextEncoder()
+  const fromBytes = enc.encode(from)
+  const toBytes = enc.encode(to)
+  if (fromBytes.length !== toBytes.length) {
+    throw new Error(`替换长度不一致: "${from}" -> "${to}"`)
+  }
+  const buf = new Uint8Array(src.byteLength)
+  buf.set(new Uint8Array(src))
+  outer: for (let i = 0; i <= buf.length - fromBytes.length; i++) {
+    for (let j = 0; j < fromBytes.length; j++) {
+      if (buf[i + j] !== fromBytes[j]) continue outer
+    }
+    buf.set(toBytes, i)
+    i += fromBytes.length - 1
+  }
+  return buf
+}
+
+/** 按页面宽高比改写 data.mdb 里的画板高度（避免 App 内被拉伸） */
+function patchPageSize(
+  src: Uint8Array<ArrayBuffer>,
+  width: number,
+  height: number
+): Uint8Array<ArrayBuffer> {
+  if (!width || !height) return src
+  const nextHeight = Math.min(
+    MAX_PAGE_H,
+    Math.max(MIN_PAGE_H, Math.round((TPL_PAGE_W * width) / height))
+  )
+  if (nextHeight === TPL_PAGE_H) return src
+  const buf = new Uint8Array(src)
+  const le = (v: number) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255]
+  const pattern = [...le(TPL_PAGE_W), ...le(TPL_PAGE_H)]
+  const replacement = le(nextHeight)
+  let hits = 0
+  for (let i = 0; i + 8 <= buf.length; i++) {
+    let match = true
+    for (let j = 0; j < 8; j++) {
+      if (buf[i + j] !== pattern[j]) {
+        match = false
+        break
+      }
+    }
+    if (match) {
+      buf.set(replacement, i + 4)
+      hits++
+      i += 7
+    }
+  }
+  if (hits === 0) throw new Error('data.mdb 模板中未找到页面尺寸字段（1039/1920）')
+  return buf
+}
+
+/** SHA-256（小写 hex） */
+async function sha256Hex(blob: Blob): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/** 生成自定义 fileId（须含 g-z 字符） */
+export function generateCustomFileId(prefix = 'h', length = 32): string {
+  const chars = '0123456789abcdefghijklmnopqrstuvwxyz'
+  for (;;) {
+    let body = ''
+    for (let i = 0; i < length - prefix.length; i++) {
+      body += chars.charAt(Math.floor(Math.random() * chars.length))
+    }
+    if (/[g-z]/.test(body)) return prefix + body
+  }
+}
+
+/** 页目录名长度：与模板路径等长（userId 越长，pageHash 越短） */
+function pageHashLength(userId: string): number {
+  return Math.min(16, Math.max(8, 13 - (userId.length - 4)))
+}
+
+/** 取数字串末 N 位 */
+function tailDigits(length: number, seed: number): string {
+  const s = String(seed)
+  return s.length >= length ? s.slice(s.length - length) : s.padStart(length, '1')
+}
+
+/** 本地时间戳 YYYY-MM-DD HH:mm:ss */
+function formatTimestamp(date: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`
+}
+
+/** 从 token 解析 userId */
+function getUserIdFromToken(): string {
+  const token = localStorage.getItem('token') || ''
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1]))
+    return payload.sub || payload.nameid || payload.userId || ''
+  } catch {
+    return ''
+  }
+}
+
+/** token 是否有效（预留 5 分钟） */
+export function isTokenValid(): boolean {
+  const token = localStorage.getItem('token')
+  if (!token) return false
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1]))
+    return !!payload.exp && payload.exp > Date.now() / 1000 + 300
+  } catch {
+    return false
+  }
+}
+
+/** canvas 编码为 webp（失败回退 png） */
+function canvasToImage(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error('画布编码失败'))
+        return
+      }
+      if (blob.type === 'image/webp') {
+        resolve(blob)
+        return
+      }
+      canvas.toBlob((png) => (png ? resolve(png) : reject(new Error('画布编码失败'))), 'image/png')
+    }, 'image/webp', 0.85)
+  })
+}
+
+/** PDF 本地渲染为图片（pdfjs） */
+async function renderPdfPages(
+  file: File,
+  onProgress?: (percent: number, current: number, total: number) => void
+): Promise<PageArtifact[]> {
+  const pdfjs: any = await import('pdfjs-dist/build/pdf.mjs')
+  const workerUrl = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
+  if (!pdfjs.GlobalWorkerOptions.workerPort && !pdfjs.GlobalWorkerOptions.workerSrc) {
+    try {
+      pdfjs.GlobalWorkerOptions.workerPort = new Worker(workerUrl, { type: 'module' })
+    } catch {
+      pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+    }
+  }
+  onProgress?.(0.02, 0, 1)
+
+  const data = new Uint8Array(await file.arrayBuffer())
+  const doc = await pdfjs.getDocument({ data }).promise
+  const total = doc.numPages
+  const result: PageArtifact[] = []
+  try {
+    for (let n = 1; n <= total; n++) {
+      const page = await doc.getPage(n)
+      const base = page.getViewport({ scale: 1 })
+      const byHeight = TARGET_HEIGHT / base.height
+      const byEdge = MIN_EDGE / Math.min(base.width, base.height)
+      let scale = Math.max(byHeight, byEdge)
+      const area = base.width * scale * base.height * scale
+      if (area > MAX_AREA) scale *= Math.sqrt(MAX_AREA / area)
+
+      const viewport = page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.floor(viewport.width))
+      canvas.height = Math.max(1, Math.floor(viewport.height))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('画布初始化失败')
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await page.render({ canvasContext: ctx, viewport } as any).promise
+
+      const blob = await canvasToImage(canvas)
+      result.push({ pageNum: n, blob, width: canvas.width, height: canvas.height })
+      onProgress?.(Math.min(0.98, n / total), n, total)
+    }
+  } finally {
+    try {
+      doc.destroy()
+    } catch {
+      /* ignore */
+    }
+  }
+  onProgress?.(1, total, total)
+  return result
+}
+
+/** 保存资源列表 */
 async function saveResourceList(resourceList: ResourceEntry[]): Promise<void> {
   const token = localStorage.getItem('token')
-  const data = aesEncrypt(JSON.stringify(resourceList))
   const resp = await fetch('/api/CloudNotes/api/Resources/AddOrUpdate', {
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + token,
       'Content-Type': 'application/json; charset=UTF-8'
     },
-    body: data
+    body: aesEncrypt(JSON.stringify(resourceList))
   })
   const result = await resp.json()
   if (result.code !== 0) throw new Error('保存资源失败: ' + JSON.stringify(result))
 }
 
-/** 保存笔记（复刻 saveNote） */
+/** 保存笔记 */
 async function saveNote(
   userId: string,
-  customFileId: string,
+  noteId: string,
   fileName: string,
-  todayStr: string
+  todayStr: string,
+  ossRoot: string
 ): Promise<void> {
   const token = localStorage.getItem('token')
-  const fileUrl = `https://ezy-sxz.oss-cn-hangzhou.aliyuncs.com/note_v2/res/${userId}/${todayStr}/${customFileId}/`
-  const data = aesEncrypt(
-    JSON.stringify({
-      fileId: customFileId,
-      fileName,
-      parentId: '0',
-      type: '12',
-      fileUrl
-    })
-  )
+  const fileUrl = `${ossRoot}note_v2/res/${userId}/${todayStr}/${noteId}/`
   const resp = await fetch('/api/CloudNotes/api/Notes/AddOrUpdate', {
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + token,
       'Content-Type': 'application/json; charset=UTF-8'
     },
-    body: data
+    body: aesEncrypt(
+      JSON.stringify({
+        fileId: noteId,
+        fileName,
+        parentId: '0',
+        type: '12',
+        fileUrl
+      })
+    )
   })
   const result = await resp.json()
   if (result.code !== 0) throw new Error('保存笔记失败: ' + JSON.stringify(result))
@@ -181,123 +309,185 @@ async function saveNote(
 export interface UploadPdfOptions {
   file: File
   noteName: string
-  /** 已转换好的图片（若已预先转换可传入，避免重复转换） */
+  /** 已转换好的图片（可跳过本地渲染） */
   images?: PdfPageImage[]
   onProgress?: (percent: number, text: string) => void
 }
 
-/** PDF 上传为云笔记主流程（复刻 uploadPdfAsNote） */
+/** PDF 上传为云笔记主流程 */
 export async function uploadPdfAsNote(opts: UploadPdfOptions): Promise<PdfPageImage[]> {
   const { file, noteName, onProgress } = opts
   const report = (p: number, t: string) => onProgress?.(p, t)
 
   if (!isTokenValid()) throw new Error('登录已过期，请重新登录')
 
-  // 步骤1：加载模板文件
-  report(5, '正在加载模板文件...')
-  const templates = await loadTemplateFiles()
+  report(3, '正在加载模板文件...')
+  const templates = await loadTemplates()
 
-  // 步骤2：PDF 转图片
-  report(15, '正在转换PDF...')
-  const pdfImages =
+  report(10, '正在转换PDF...')
+  const pages: PageArtifact[] =
     opts.images && opts.images.length
-      ? opts.images
-      : await convertPdfToImages(file, (p, c, t) => {
-          report(15 + p * 30, `转换PDF：第 ${c}/${t} 页`)
-        })
+      ? opts.images.map((img, i) => ({
+          pageNum: img.pageNum || i + 1,
+          blob: img.blob,
+          width: (img as any).width,
+          height: (img as any).height
+        }))
+      : await renderPdfPages(file, (p, c, t) => report(10 + p * 25, `转换PDF：第 ${c}/${t} 页`))
 
   const userId = getUserIdFromToken()
-  const customFileId = generateCustomFileId()
-  const todayStr = getOssDateStr()
-  const timestamp = new Date()
-    .toLocaleString('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false
-    })
-    .replace(/\//g, '-')
+  if (!userId) throw new Error('无法从登录凭据解析用户 ID，请重新登录后再试')
 
-  // 步骤3：上传模板文件到 OSS
-  report(50, '正在上传模板文件...')
-  const ossPageHash = generatePageHash()
-  // 通过上传首个模板文件获取 OSS 根地址
-  report(52, '正在获取OSS配置...')
-  const testFileUrl = await uploadFile(
-    templates['page_router.bin'],
-    userId,
-    'note_v2',
-    customFileId,
-    ossPageHash + '/page_router.bin'
-  )
-  const urlObj = new URL(testFileUrl)
-  const ossRoot = urlObj.protocol + '//' + urlObj.host + '/'
-  delete templates['page_router.bin']
-  for (const f of Object.keys(templates)) {
-    if (f.includes('/')) {
-      await uploadFile(templates[f], userId, 'note_v2', customFileId, ossPageHash + '/' + f)
-    }
+  const noteId = generateCustomFileId()
+  const todayStr = getOssDateStr()
+  const timestamp = formatTimestamp(new Date())
+  const seedBase = Date.now()
+  const hashLen = pageHashLength(userId)
+
+  report(38, '正在生成画板数据...')
+
+  interface PreparedPage {
+    pageHash: string
+    imgUuid: string
+    resUuid: string
+    dataMdb: Blob
+    lockMdb: Blob
+    snapshot: Blob
+    imgBlob: Blob
+    dataMd5: string
+    lockMd5: string
+    snapMd5: string
+    imgMd5: string
   }
 
-  // 步骤4：逐页上传图片并构建 resourceList
-  report(65, '正在上传图片...')
-  const resourceList: ResourceEntry[] = []
-  const ossBase = `${ossRoot}note_v2/res/${userId}/${todayStr}/${customFileId}`
-  const baseOss = `${ossBase}/${ossPageHash}`
-  for (let pageIndex = 0; pageIndex < pdfImages.length; pageIndex++) {
-    const pageHash = generatePageHash()
-    const pageBase = `/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/${userId}/note/${customFileId}/${pageHash}`
-    await uploadFile(
-      pdfImages[pageIndex].blob,
-      userId,
-      'note_v2',
-      customFileId,
-      `${pageHash}/${IMG_FILENAME}`
-    )
-    // 8 条模板资源
-    for (const tpl of TEMPLATE_RESOURCES) {
-      resourceList.push({
-        id: `${pageBase}/${tpl.rel}`,
-        fileId: customFileId,
-        pageName: pageBase,
-        pageIndex,
-        md5: tpl.md5,
-        resourceType: tpl.resourceType,
-        ossImageUrl: `${baseOss}/${tpl.rel}`,
+  const prepared: PreparedPage[] = []
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i]
+    const pageHash = tailDigits(hashLen, seedBase + i * 1000 + Math.floor(Math.random() * 500))
+    const pageUuid = crypto.randomUUID()
+    const imgUuid = crypto.randomUUID()
+    const fileUuid = crypto.randomUUID()
+    const snapUuid = crypto.randomUUID()
+    const resUuid = crypto.randomUUID()
+
+    const [imgMd5, imgSha] = await Promise.all([blobToMd5(page.blob), sha256Hex(page.blob)])
+
+    let width = page.width
+    let height = page.height
+    if (!width || !height) {
+      const bitmap = await createImageBitmap(page.blob)
+      width = bitmap.width
+      height = bitmap.height
+      bitmap.close?.()
+    }
+
+    // data.mdb：6 处等长替换 + 路径替换 + 页面尺寸改写
+    let mdb = replaceEqual(templates['data.mdb'], TPL_PAGE_UUID, pageUuid)
+    mdb = replaceEqual(mdb.buffer, `${TPL_IMG_UUID}.jpg`, `${imgUuid}.jpg`)
+    mdb = replaceEqual(mdb.buffer, `${TPL_FILE_UUID}_file.bin`, `${fileUuid}_file.bin`)
+    mdb = replaceEqual(mdb.buffer, TPL_SNAP_UUID, snapUuid)
+    mdb = replaceEqual(mdb.buffer, TPL_RES_UUID, resUuid)
+    mdb = replaceEqual(mdb.buffer, TPL_SHA256, imgSha)
+    mdb = replaceEqual(mdb.buffer, TPL_NOTE_PATH, `${userId}/note/${noteId}/${pageHash}`)
+    mdb = patchPageSize(mdb, width, height)
+
+    // snapshot.bin：4 处等长替换
+    let snap = replaceEqual(templates['snapshot.bin'], TPL_PAGE_UUID, pageUuid)
+    snap = replaceEqual(snap.buffer, `${TPL_IMG_UUID}.jpg`, `${imgUuid}.jpg`)
+    snap = replaceEqual(snap.buffer, `${TPL_FILE_UUID}_file.bin`, `${fileUuid}_file.bin`)
+    snap = replaceEqual(snap.buffer, TPL_SNAP_UUID, snapUuid)
+
+    const dataMdb = new Blob([mdb], { type: 'application/octet-stream' })
+    const snapshot = new Blob([snap], { type: 'application/octet-stream' })
+    const lockMdb = new Blob([templates['lock.mdb']], { type: 'application/octet-stream' })
+
+    const [dataMd5, lockMd5, snapMd5] = await Promise.all([
+      blobToMd5(dataMdb),
+      blobToMd5(lockMdb),
+      blobToMd5(snapshot)
+    ])
+
+    prepared.push({
+      pageHash,
+      imgUuid,
+      resUuid,
+      dataMdb,
+      lockMdb,
+      snapshot,
+      imgBlob: page.blob,
+      dataMd5,
+      lockMd5,
+      snapMd5,
+      imgMd5
+    })
+  }
+
+  report(45, '正在上传页面数据...')
+
+  const resources: ResourceEntry[] = []
+  let ossRoot = ''
+  for (let i = 0; i < prepared.length; i++) {
+    const p = prepared[i]
+    const files: Array<[Blob, string]> = [
+      [p.dataMdb, 'data.mdb'],
+      [p.lockMdb, 'lock.mdb'],
+      [p.snapshot, 'snapshot.bin'],
+      [p.imgBlob, `${p.imgUuid}.jpg`],
+      [p.imgBlob, 'screenshot.png']
+    ]
+    let firstUrl = ''
+    for (const [blob, name] of files) {
+      let url = ''
+      try {
+        url = await uploadFile(blob, userId, 'note_v2', noteId, `${p.pageHash}/${name}`)
+      } catch {
+        // STS 可能过期，重试一次
+        url = await uploadFile(blob, userId, 'note_v2', noteId, `${p.pageHash}/${name}`)
+      }
+      if (!firstUrl) firstUrl = url
+    }
+    if (!ossRoot) {
+      const u = new URL(firstUrl)
+      ossRoot = u.protocol + '//' + u.host + '/'
+    }
+    const ossBase = `${ossRoot}note_v2/res/${userId}/${todayStr}/${noteId}/${p.pageHash}`
+    const pageName = `/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/${userId}/note/${noteId}/${p.pageHash}`
+
+    const push = (rel: string, ossName: string, md5: string, resourceType: number) => {
+      resources.push({
+        id: `${pageName}/${rel}`,
+        fileId: noteId,
+        userId: Number(userId) || 0,
+        pageName,
+        pageIndex: i,
+        md5,
+        resourceType,
+        ossImageUrl: `${ossBase}/${ossName}`,
         createTimeStamp: timestamp,
         updateTimeStamp: timestamp,
         toBeUploaded: false,
         wasDeleted: false
       })
     }
-    // 图片资源：resourceType 为 pageIndex，md5 固定
-    resourceList.push({
-      id: `${pageBase}/res/image/${IMG_FILENAME}`,
-      fileId: customFileId,
-      pageName: pageBase,
-      pageIndex,
-      md5: IMG_MD5,
-      resourceType: pageIndex,
-      ossImageUrl: `${ossBase}/${pageHash}/${IMG_FILENAME}`,
-      createTimeStamp: timestamp,
-      updateTimeStamp: timestamp,
-      toBeUploaded: false,
-      wasDeleted: false
-    })
-    report(
-      65 + ((pageIndex + 1) / pdfImages.length) * 25,
-      `已上传第 ${pageIndex + 1}/${pdfImages.length} 页`
-    )
+    push('page_mdb/data.mdb', 'data.mdb', p.dataMd5, 1)
+    push('page_mdb/lock.mdb', 'lock.mdb', p.lockMd5, 1)
+    push(`${p.resUuid}/snapshot.bin`, 'snapshot.bin', p.snapMd5, 1)
+    push(`${p.resUuid}/screenshot.png`, 'screenshot.png', p.imgMd5, 2)
+    push(`res/image/${p.imgUuid}.jpg`, `${p.imgUuid}.jpg`, p.imgMd5, 0)
+
+    report(45 + ((i + 1) / prepared.length) * 45, `已上传第 ${i + 1}/${prepared.length} 页`)
   }
 
-  // 步骤5、6：保存资源与笔记
-  report(92, '正在保存资源...')
-  await saveResourceList(resourceList)
+  if (!ossRoot) throw new Error('未能解析 OSS 根地址')
+  report(94, '正在保存资源...')
+  await saveResourceList(resources)
   report(97, '正在保存笔记...')
-  await saveNote(userId, customFileId, noteName, todayStr)
+  await saveNote(userId, noteId, noteName, todayStr, ossRoot)
   report(100, '上传完成！')
-  return pdfImages
+
+  return pages.map((p) => ({
+    pageNum: p.pageNum,
+    blob: p.blob,
+    url: 'local://pdf/page-' + p.pageNum
+  }))
 }

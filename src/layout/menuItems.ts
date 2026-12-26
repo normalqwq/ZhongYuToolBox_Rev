@@ -17,7 +17,8 @@ import {
   Download,
   Setting,
   InfoFilled,
-  Crop
+  Crop,
+  Bell
 } from '@element-plus/icons-vue'
 import type { Component } from 'vue'
 
@@ -38,6 +39,7 @@ export const MENU_ITEMS: MenuItem[] = [
   { index: '/quora', title: '随身答', icon: ChatDotRound },
   { index: '/linspirer', title: '领创', icon: Present },
   { index: '/lesson', title: '优客畅学', icon: Reading },
+  { index: '/system', title: '系统信息', icon: Bell },
   { index: '/advance', title: '高级选项', icon: Setting },
   { index: '/dev', title: '开发工具', icon: Tools },
   { index: '/proxy', title: '下载加速插件', icon: Download },
