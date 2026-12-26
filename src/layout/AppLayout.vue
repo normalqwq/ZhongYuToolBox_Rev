@@ -83,7 +83,7 @@
     <el-dialog
       v-model="updateVisible"
       title="更新通知"
-      width="520px"
+      width="min(92vw, 520px)"
       :close-on-click-modal="false"
       @close="onUpdateClose"
     >

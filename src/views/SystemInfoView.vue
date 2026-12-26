@@ -105,14 +105,14 @@
       </template>
       <el-tabs>
         <el-tab-pane label="学校设置 (GetAllSettings)">
-          <el-descriptions :column="2" border size="small">
+          <el-descriptions :column="descColumn" border size="small">
             <el-descriptions-item v-for="(val, key) in allSettings" :key="key" :label="String(key)">
               <span class="val">{{ displayValue(val) }}</span>
             </el-descriptions-item>
           </el-descriptions>
         </el-tab-pane>
         <el-tab-pane label="系统开关 (GetSystemSettingsAsync)">
-          <el-descriptions :column="2" border size="small">
+          <el-descriptions :column="descColumn" border size="small">
             <el-descriptions-item v-for="(val, key) in systemSettings" :key="key" :label="String(key)">
               <span class="val">{{ displayValue(val) }}</span>
             </el-descriptions-item>
@@ -128,7 +128,7 @@
     </el-card>
 
     <!-- 公告弹窗 -->
-    <el-dialog v-model="noticeVisible" :title="notice?.title || '公告'" width="640px">
+    <el-dialog v-model="noticeVisible" :title="notice?.title || '公告'" width="min(92vw, 640px)">
       <div v-if="notice" class="notice">
         <div class="muted">{{ notice.creationTime }}</div>
         <div class="notice-body" v-html="noticeHtml"></div>
@@ -143,6 +143,7 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
+import { useIsMobile } from '@/composables/useIsMobile'
 import {
   getStudentTodo,
   getAllSettings,
@@ -157,6 +158,9 @@ import {
 } from '@/api/system'
 
 const auth = useAuthStore()
+const { isMobile } = useIsMobile()
+/** 窄屏下设置项单列展示，避免两列挤在一起 */
+const descColumn = computed(() => (isMobile.value ? 1 : 2))
 
 const loading = ref({ todo: false, ability: false, msg: false, topic: false, setting: false })
 
