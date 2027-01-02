@@ -11,6 +11,17 @@
         <el-button size="small" type="success" :icon="Download" :loading="exporting" @click="exportAnswers">
           导出班级作答答案
         </el-button>
+        <el-dropdown trigger="click" @command="paperCommand">
+          <el-button size="small" type="primary" plain :icon="Printer" :loading="paperBusy">
+            导出试卷
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="word">下载 Word（.docx）</el-dropdown-item>
+              <el-dropdown-item command="print">打印 / 另存为 PDF</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button v-if="false" size="small" :icon="Share" @click="shareExam">分享</el-button>
       </div>
       <!-- 移动端：三个点触发底部弹层 -->
@@ -34,6 +45,12 @@
         </div>
         <div class="actions-item" @click="sheetCommand('export')">
           <el-icon><Download /></el-icon><span>导出班级作答答案</span>
+        </div>
+        <div class="actions-item" @click="sheetCommand('paper-word')">
+          <el-icon><Printer /></el-icon><span>导出试卷 · Word</span>
+        </div>
+        <div class="actions-item" @click="sheetCommand('paper-print')">
+          <el-icon><Printer /></el-icon><span>导出试卷 · PDF（打印）</span>
         </div>
         <div v-if="false" class="actions-item" @click="sheetCommand('share')">
           <el-icon><Share /></el-icon><span>分享</span>
@@ -94,8 +111,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
-import { ArrowLeft, DataLine, TrendCharts, Download, Share, MoreFilled, List } from '@element-plus/icons-vue'
+import { ElMessage, ElLoading } from 'element-plus'
+import { ArrowLeft, DataLine, TrendCharts, Download, Share, MoreFilled, List, Printer } from '@element-plus/icons-vue'
 import { useIsMobile } from '@/composables/useIsMobile'
 import {
   getExamTask,
@@ -104,6 +121,7 @@ import {
   parseExamQuestions,
   type ParsedQuestion
 } from '@/api/exam'
+import { downloadPaperDocx, printPaper } from '@/utils/examExport'
 
 const route = useRoute()
 const router = useRouter()
@@ -182,6 +200,51 @@ function shareExam() {
   router.push(`/share?type=evaluation&id=${examId.value}`)
 }
 
+/* ===== 导出试卷（只含题干，不含答案） ===== */
+const paperBusy = ref(false)
+
+/** 导出前确认题目已全部加载完 */
+function ensureQuestionsReady(): boolean {
+  if (loading.value) {
+    ElMessage.info('题目还在加载中，请稍候再导出')
+    return false
+  }
+  if (!questions.value.length) {
+    ElMessage.warning('没有可导出的题目')
+    return false
+  }
+  return true
+}
+
+function paperCommand(cmd: string) {
+  if (cmd === 'word') exportPaperWord()
+  else if (cmd === 'print') exportPaperPrint()
+}
+
+async function exportPaperWord() {
+  if (!ensureQuestionsReady() || paperBusy.value) return
+  paperBusy.value = true
+  const loadingInstance = ElLoading.service({ lock: true, text: '正在生成试卷…' })
+  try {
+    const count = await downloadPaperDocx(name.value || '试卷', questions.value)
+    ElMessage.success(`已导出 ${count} 道题目`)
+  } catch (e: any) {
+    ElMessage.error('导出失败：' + (e?.message || e))
+  } finally {
+    loadingInstance.close()
+    paperBusy.value = false
+  }
+}
+
+function exportPaperPrint() {
+  if (!ensureQuestionsReady()) return
+  try {
+    printPaper(name.value || '试卷', questions.value)
+  } catch (e: any) {
+    ElMessage.error('导出失败：' + (e?.message || e))
+  }
+}
+
 /** 从答案 HTML 中提取纯文本，截断后用于速览标签 */
 function shortAnswer(html: string): string {
   if (!html) return '—'
@@ -235,6 +298,8 @@ function sheetCommand(cmd: string) {
   else if (cmd === 'overview') goOverview()
   else if (cmd === 'analysis') goAnalysis()
   else if (cmd === 'export') exportAnswers()
+  else if (cmd === 'paper-word') exportPaperWord()
+  else if (cmd === 'paper-print') exportPaperPrint()
   else if (cmd === 'share') shareExam()
 }
 

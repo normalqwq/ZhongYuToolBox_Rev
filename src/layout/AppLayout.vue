@@ -90,16 +90,13 @@
       @close="onUpdateClose"
     >
       <div class="update-body">
-        <p class="update-date">2026-12-26</p>
+        <p class="update-date">2027-01-02</p>
         <ul class="update-list">
           <li>
-            <b>新增欢迎首页</b>：登录后进入首页，头像问候 + 常用入口卡片，点一下直达（左侧菜单第一项也是它）。
+            <b>新测评支持导出试卷</b>：打开测评 → 试题详情页右上角「导出试卷」（移动端在底部菜单）。
           </li>
           <li>
-            <b>新增「系统信息」页</b>：待办事项、功能许可、系统消息与学校公告、我的话题、学校设置一览，都收在一个页面里（左侧菜单 → 系统信息）。
-          </li>
-          <li>
-            <b>云笔记 PDF 上传换新机制</b>：和 App 端一致的分页上传方式，大文件更稳、页码更准。
+            可「下载 Word（.docx）」或「打印 / 另存为 PDF」；只导出题干（含图片、表格），不含答案与解析，排版为 A4 试卷样式。
           </li>
         </ul>
       </div>
@@ -211,7 +208,7 @@ function onOpenDrawer() {
 }
 
 /* ===== 更新通知：登录后自动弹一次，勾选「不再提示」后永久不再弹 ===== */
-const UPDATE_VERSION = '2026-12-26'
+const UPDATE_VERSION = '2027-01-02'
 const UPDATE_SEEN_KEY = 'toolbox_update_seen'
 const UPDATE_SESSION_KEY = 'toolbox_update_shown'
 const updateVisible = ref(false)
